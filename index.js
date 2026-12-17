@@ -127,6 +127,12 @@ app.get("/joined-events/:userId", async (req, res) => {
   res.send(myJoinedEvents);
 });
 
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
-});
+// Vercel invokes the exported Express app as a serverless function.
+// Keep the listener for local development only.
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Server is running on port ${PORT}`);
+  });
+}
+
+export default app;
