@@ -7,7 +7,11 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 app.use(express.json());
-app.use(cors());
+app.use(
+  cors({
+    origin: "*",
+  }),
+);
 
 const client = new MongoClient(process.env.MONGODB_URI);
 export async function connectToMongoDB() {
@@ -51,6 +55,9 @@ app.get("/my-events/:userId", async (req, res) => {
   }
 });
 app.get("/events/:id", async (req, res) => {
+  const authHeader = req.headers.authorization;
+  console.log("Authorization Header:", authHeader);
+
   const id = req.params.id;
   try {
     const event = await eventsCollection.findOne({ _id: new ObjectId(id) });
