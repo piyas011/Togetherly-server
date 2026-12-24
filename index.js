@@ -7,11 +7,27 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 app.use(express.json());
-app.use(
-  cors({
-    origin: "*",
-  }),
-);
+const allowedOrigins = (process.env.FRONTEND_URLS ||
+  "http://localhost:3000,http://127.0.0.1:3000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin(origin, callback) {
+    if (
+      !origin ||
+      allowedOrigins.includes(origin) ||
+      /^https:\/\/.*\.vercel\.app$/.test(origin)
+    ) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error("Origin not allowed by CORS"));
+  },
+  methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+}));
 
 const client = new MongoClient(process.env.MONGODB_URI);
 export async function connectToMongoDB() {
@@ -27,6 +43,11 @@ const connectedClient = await connectToMongoDB();
 const db = connectedClient.db("Togetherly");
 const eventsCollection = db.collection("events");
 const participant = db.collection("participants");
+const newsletterCollection = db.collection("newsletter");
+
+function isValidObjectId(id) {
+  return ObjectId.isValid(id);
+}
 
 app.get("/", (req, res) => {
   res.send("Hello World!");
@@ -59,6 +80,9 @@ app.get("/events/:id", async (req, res) => {
   console.log("Authorization Header:", authHeader);
 
   const id = req.params.id;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: "Invalid event ID." });
+  }
   try {
     const event = await eventsCollection.findOne({ _id: new ObjectId(id) });
     res.send(event);
@@ -70,6 +94,9 @@ app.get("/events/:id", async (req, res) => {
 
 app.delete("/events/:id", (req, res) => {
   const id = req.params.id;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: "Invalid event ID." });
+  }
   eventsCollection
     .deleteOne({ _id: new ObjectId(id) })
     .then((result) => {
@@ -97,6 +124,9 @@ app.post("/events", async (req, res) => {
 
 app.patch("/events/:id", async (req, res) => {
   const id = req.params.id;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: "Invalid event ID." });
+  }
   const updatedEvent = req.body;
   try {
     const result = await eventsCollection.updateOne(
@@ -113,6 +143,22 @@ app.patch("/events/:id", async (req, res) => {
 app.post("/participants", async (req, res) => {
   const participantData = req.body;
   try {
+    if (!participantData?.user?.id || !participantData?.event?._id) {
+      return res.status(400).json({ error: "User and event are required." });
+    }
+    const eventId = participantData.event._id;
+    if (!isValidObjectId(eventId)) {
+      return res.status(400).json({ error: "Invalid event ID." });
+    }
+
+    const existing = await participant.findOne({
+      "user.id": participantData.user.id,
+      "event._id": eventId,
+    });
+    if (existing) {
+      return res.status(409).json({ error: "You have already joined this event." });
+    }
+
     const result = await participant.insertOne(participantData);
     res.status(201).json({
       message: "Participant added successfully",
@@ -127,11 +173,66 @@ app.post("/participants", async (req, res) => {
 app.get("/joined-events/:userId", async (req, res) => {
   const userId = req.params.userId;
 
-  const myJoinedEvents = await participant
-    .find({ "user.id": userId })
-    .toArray();
+  try {
+    const myJoinedEvents = await participant
+      .find({ "user.id": userId })
+      .toArray();
+    res.send(myJoinedEvents);
+  } catch (err) {
+    console.error("Error fetching joined events:", err);
+    res.status(500).json({ error: "Internal Server Error" });
+  }
+});
 
-  res.send(myJoinedEvents);
+app.delete("/participants/:id", async (req, res) => {
+  const id = req.params.id;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: "Invalid participant ID." });
+  }
+
+  try {
+    const registration = await participant.findOne({ _id: new ObjectId(id) });
+    if (!registration) {
+      return res.status(404).json({ error: "Registration not found." });
+    }
+
+    const eventId = registration.event?._id;
+    const deleted = await participant.deleteOne({ _id: new ObjectId(id) });
+
+    if (deleted.deletedCount > 0 && isValidObjectId(eventId)) {
+      const event = await eventsCollection.findOne({ _id: new ObjectId(eventId) });
+      if (event) {
+        await eventsCollection.updateOne(
+          { _id: new ObjectId(eventId) },
+          { $set: { participants: Math.max(Number(event.participants) - 1, 0) } },
+        );
+      }
+    }
+
+    res.json({ message: "Registration removed successfully." });
+  } catch (err) {
+    console.error("Error removing participant:", err);
+    res.status(500).json({ error: "Internal Server Error" });
+  }
+});
+
+app.post("/newsletter", async (req, res) => {
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Please enter a valid email address." });
+  }
+
+  try {
+    await newsletterCollection.updateOne(
+      { email },
+      { $setOnInsert: { email, subscribedAt: new Date() } },
+      { upsert: true },
+    );
+    res.status(201).json({ message: "Subscribed successfully." });
+  } catch (err) {
+    console.error("Error subscribing newsletter:", err);
+    res.status(500).json({ error: "Internal Server Error" });
+  }
 });
 
 // Vercel invokes the exported Express app as a serverless function.
