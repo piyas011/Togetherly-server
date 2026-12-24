@@ -6,28 +6,34 @@ import "dotenv/config";
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(express.json());
-const allowedOrigins = (process.env.FRONTEND_URLS ||
-  "http://localhost:3000,http://127.0.0.1:3000")
+const allowedOrigins = (
+  process.env.FRONTEND_URLS || process.env.FRONTEND_URL || ""
+)
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/$/, ""))
   .filter(Boolean);
 
-app.use(cors({
-  origin(origin, callback) {
-    if (
-      !origin ||
-      allowedOrigins.includes(origin) ||
-      /^https:\/\/.*\.vercel\.app$/.test(origin)
-    ) {
-      callback(null, true);
-      return;
-    }
-    callback(new Error("Origin not allowed by CORS"));
-  },
-  methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
-}));
+// Apply CORS before body parsing so browser preflight requests are answered
+// before they reach any route-specific middleware.
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin.replace(/\/$/, "")) ||
+        /^https:\/\/[^/]+\.vercel\.app$/.test(origin) ||
+        /^https?:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
+      ) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  }),
+);
+app.use(express.json());
 
 const client = new MongoClient(process.env.MONGODB_URI);
 export async function connectToMongoDB() {
